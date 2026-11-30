@@ -2248,6 +2248,7 @@ function render(){
   }
   if(job && ui.sheet) html += quickSheet(job);
   document.getElementById('app').innerHTML = html;
+  schedMy();
   document.querySelectorAll('.chartscroll').forEach(el => { el.scrollLeft = el.scrollWidth; });
   const at = document.querySelector('.jtabs .on');
   if(at){
@@ -2313,6 +2314,12 @@ function listView(){
       + '</div>';
   }
   h += '</div>';
+  const MY = !isAdmin() ? myRoster() : null;
+  if(MY){
+    const D = myData(MY), AB = advBal(MY), G = D.due + D.bon + D.m;
+    h += '<button class="advl" style="background:#E3EEF6;color:#2E5E86;margin:10px 0 0" onclick="view=\'roster\';openId=null;ui={};render()">'
+      + '<span>Миний цалин · гарт авах '+fmt(G - Math.min(AB, G))+'</span><b>›</b></button>';
+  }
   if(heroOpen){
     const allInc = [], allExp = [];
     active.forEach(j=>{ allInc.push(...j.incomes); allExp.push(...j.expenses); });
@@ -3576,7 +3583,7 @@ const ROLES = ['Инженер','Техникч','Ахлах','Гагнуурч�
 
 const BANKS = ['Хаан банк','Голомт банк','Худалдаа хөгжлийн банк','Төрийн банк','Хас банк','Капитрон банк',
   'Богд банк','Ариг банк','Чингис хаан банк','Үндэсний хөрөнгө оруулалтын банк','Тээвэр хөгжлийн банк','М банк'];
-function wForm(idp, name, rate, okLabel, okFn, role, acct){
+function wForm(idp, name, rate, okLabel, okFn, role, acct, email){
   const withAcct = (idp === 'ra' || idp === 're') && isAdmin();
   return '<div class="inf">'
     + '<input id="'+idp+'Name" placeholder="Ажилтны нэр" value="'+esc(name)+'">'
@@ -3590,6 +3597,11 @@ function wForm(idp, name, rate, okLabel, okFn, role, acct){
           + '<input id="'+idp+'Acct" placeholder="Дансны дугаар" inputmode="numeric" style="flex:1.2;min-width:0" value="'+esc((acct||{}).no||'')+'"></div>'
           + '<datalist id="bankList">'+BANKS.map(b=>'<option value="'+b+'">').join('')+'</datalist>'
           + '<div class="rdate" style="margin:-4px 0 8px">Данс зөвхөн танд харагдана.</div>'
+          + '<input id="'+idp+'Email" type="email" list="emList" autocomplete="off" autocapitalize="off" '
+          + 'placeholder="Нэвтрэх имэйл (апп-д нэвтэрдэг бол)" value="'+esc(email||'')+'">'
+          + '<datalist id="emList">'+knownEmails().filter(e => e !== admin).map(e=>'<option value="'+esc(e)+'">').join('')+'</datalist>'
+          + '<div class="rdate" style="margin:-4px 0 8px">Холбосон бол тэр хүн апп-даа зөвхөн өөрийн цалин, урамшуулал, '
+          + 'урьдчилгаагаа харна.</div>'
         : '')
     + '<div class="btns"><button class="btn" onclick="'+okFn+'">'+okLabel+'</button>'
     + '<button class="btn ghost" onclick="ui={};render()">Болих</button></div></div>';
@@ -3617,6 +3629,12 @@ function rosterView(){
     + '</div>';
   if(ui.rAdd && isAdmin()) h += wForm('ra', '', 0, 'Нэмэх', 'addRoster()');
   if(ui.tForm && isAdmin()) h += teamForm(ui.tForm === 1 ? '' : ui.tForm);
+  const MINE = myRoster();
+  if(!isAdmin()){
+    h += MINE ? myCard(MINE)
+      : '<div class="note" style="margin:0 0 12px">Өөрийн цалин, урьдчилгаагаа харахын тулд эзэн таныг "Ажилчид" жагсаалтад '
+        + 'нэвтрэх имэйлээр ('+esc(me)+') холбох хэрэгтэй.</div>';
+  }
 
   if(roster.length > 0){
     h += '<div class="total" style="background:'+(totalDue>0?'#FBE9E6':'#E6F0EA')+'">'
@@ -3644,7 +3662,7 @@ function rosterView(){
   });
   const busy = r => ui.rOpen===r.id || ui.rEdit===r.id || ui.rHist===r.id || ui.rDel===r.id
     || ui.rBon===r.id || ui.rPay===r.id || ui.rMenu===r.id || ui.rAdv===r.id;
-  const top = sorted.filter(owes), rest = sorted.filter(r => !owes(r));
+  const top = sorted.filter(r => owes(r) && r !== MINE), rest = sorted.filter(r => !owes(r) && r !== MINE);
   top.forEach(r => { h += rCard(r, ST[r.id]); });
   if(rest.length){
     if(top.length) h += '<div class="secttl" style="margin:16px 2px 8px">Олгох цалингүй</div>';
@@ -3655,6 +3673,136 @@ function rosterView(){
     h += '<div class="note" style="margin-top:10px">Энэ жагсаалтыг зөвхөн эзэн нь удирдана. Ажил дээрээ эндээс ажилтан сонгон нэмж болно.</div>';
   }
   return h;
+}
+
+// ---------- инженерийн "Миний цалин" ----------
+// Ажилчдын жагсаалтын хүнийг нэвтрэх имэйлээр (r.email) холбоно. Инженер зөвхөн өөрийн гишүүн ажлуудыг
+// уншдаг тул эзэн бүх ажлаас тооцсон товчоог r.my-д бичнэ; инженерийн апп харагдах ажлуудаа шууд,
+// бусдыг товчооноос авна.
+const myRoster = () => (me && !isAdmin()) ? (roster.find(r => r.email && r.email === me) || null) : null;
+function readEmail(idp, rid){
+  const el = document.getElementById(idp+'Email'); if(!el) return '';
+  const em = (el.value||'').trim().toLowerCase();
+  if(!em) return '';
+  if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)){ alert('Имэйл буруу байна.'); return false; }
+  if(em === admin){ alert('Энэ бол эзний имэйл.'); return false; }
+  const hit = roster.find(r => r.email === em && r.id !== rid);
+  if(hit){ alert(em+' аль хэдийн "'+hit.name+'"-тэй холбогдсон байна.'); return false; }
+  return em;
+}
+// нэг хүний цалингийн мэдээлэл — өгөгдсөн ажлуудаас
+function myCalc(r){
+  const rows = rosterJobs(r).filter(x => x.due > 0 || x.bon > 0 || (x.est||0) > 0)
+    .map(x => clean({id: x.j.id, n: x.j.name, d: x.days, pd: noWage(x.w) ? undefined : x.paid,
+      due: Math.round(x.due), bon: Math.round(x.bon), est: Math.round(x.est||0) || undefined,
+      done: x.j.done ? true : undefined, rate: noWage(x.w) ? undefined : (x.w.rate||0)}));
+  const paid = [];
+  jobs.forEach(j => {
+    const w = (j.workers||[]).find(x => x.rid === r.id || x.name === r.name); if(!w) return;
+    (j.wagePays||[]).filter(p => p.workerId === w.id)
+      .forEach(p => paid.push({id: j.id, n: j.name, dt: p.date||'', a: p.amount||0, k: 'w', dd: p.days||0}));
+    (j.bonuses||[]).filter(b => b.workerId === w.id)
+      .forEach(b => paid.push(clean({id: j.id, n: j.name, dt: b.date||'', a: b.amount||0, k: 'b', note: b.note || undefined})));
+  });
+  paid.sort((a,b) => a.dt < b.dt ? 1 : (a.dt > b.dt ? -1 : 0));
+  return {rows: rows, paid: paid};
+}
+let myT = null;
+// Firestore map-ийн түлхүүрийн дараалал хадгалагддаггүй тул эрэмбэлж харьцуулна
+const stab = o => JSON.stringify(o, (k, v) => (v && typeof v === 'object' && !Array.isArray(v))
+  ? Object.keys(v).sort().reduce((a, x) => { a[x] = v[x]; return a; }, {}) : v);
+function schedMy(){
+  if(!isAdmin() || !roster.some(r => r.email)) return;
+  clearTimeout(myT); myT = setTimeout(syncMy, 1500);
+}
+function syncMy(){
+  if(!isAdmin()) return;
+  let ch = false;
+  roster.forEach(r => {
+    if(!r.email){ if(r.my){ delete r.my; ch = true; } return; }
+    const c = myCalc(r);
+    const st = rosterStats(r);
+    const nx = {rows: c.rows, paid: c.paid.slice(0, 80), m: Math.round(st.mDue||0)};
+    const old = r.my ? {rows: r.my.rows, paid: r.my.paid, m: r.my.m} : null;
+    if(stab(old) !== stab(nx)){ r.my = Object.assign(nx, {upd: today()}); ch = true; }
+  });
+  if(ch) saveRoster();
+}
+// инженерийн апп: харагдах ажлууд шууд, бусад нь эзний бичсэн товчооноос
+function myData(r){
+  const vis = {}; jobs.forEach(j => { vis[j.id] = 1; });
+  const S = r.my || {};
+  const L = myCalc(r);
+  const sR = (S.rows||[]).filter(x => !vis[x.id]), sP = (S.paid||[]).filter(p => !vis[p.id]);
+  const rows = L.rows.concat(sR);
+  const paid = L.paid.concat(sP)
+    .sort((a,b) => a.dt < b.dt ? 1 : (a.dt > b.dt ? -1 : 0));
+  return {rows: rows, paid: paid, m: S.m || 0, upd: (sR.length || sP.length || S.m) ? (S.upd || '') : '',
+    due: rows.reduce((t,x)=>t+(x.due||0), 0), bon: rows.reduce((t,x)=>t+(x.bon||0), 0),
+    est: rows.reduce((t,x)=>t+(x.est||0), 0)};
+}
+let myOpen = '';
+function myCard(r){
+  const D = myData(r), AB = advBal(r);
+  const get = D.due + D.bon + D.m;
+  const net = get - Math.min(AB, get);
+  let h = '<div class="card" style="padding:14px 16px 16px;margin-bottom:12px;border-left:4px solid #2E5E86">'
+    + '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">'
+    + '<span style="font-size:16.5px;font-weight:700">Миний цалин</span>'
+    + '<span class="rdate">'+esc(r.name)+(r.role ? ' · '+esc(r.role) : '')+'</span></div>'
+    + '<div class="calc" style="margin:10px 0 0">'
+    + '<div class="ln"><span>Авах цалин</span><b style="color:'+(D.due > 0 ? 'var(--bad)' : 'inherit')+'">'+fmt(D.due)+'</b></div>'
+    + (D.bon > 0 ? '<div class="ln"><span>Урамшуулал, багийн хөлс</span><b style="color:var(--good)">'+fmt(D.bon)+'</b></div>' : '')
+    + (D.m > 0 ? '<div class="ln"><span>Борлуулалтын урамшуулал</span><b>'+fmt(D.m)+'</b></div>' : '')
+    + (AB > 0 ? '<div class="ln"><span>Урьдчилгаа <span class="rdate" style="display:inline">· олголтоос суутгана</span></span><b style="color:#9A6200">−'+fmt(Math.min(AB, get))+'</b></div>' : '')
+    + '<div class="ln tot"><span>Гарт авах</span><b class="pos">'+fmt(net)+'</b></div></div>'
+    + (D.est > 0 ? '<div class="rdate" style="margin-top:6px">Дуусаагүй ажлаас урьдчилсан урамшуулал '+fmt(D.est)+' — ажил дуусахад олгоно.</div>' : '')
+    + (AB > get ? '<div class="rdate" style="margin-top:4px">Урьдчилгааны үлдэгдэл '+fmt(AB - get)+' дараагийн цалингаас суутгагдана.</div>' : '');
+  // ажил бүрээр
+  if(D.rows.length){
+    h += '<div class="mlabel" style="margin:12px 0 2px">Ажлаар</div>';
+    D.rows.forEach(x => {
+      h += '<div style="display:flex;justify-content:space-between;gap:8px;padding:7px 0;border-top:1px solid #EFF2EE;font-size:14px">'
+        + '<span style="min-width:0">'+esc(x.n)
+        + '<span class="rdate" style="display:block">'+nd(x.d)+' өдөр'
+        + (typeof x.pd === 'number' ? ' · олгосон '+nd(x.pd)+' өдөр' : ' · хувиар')
+        + (x.rate ? ' · '+fmt(x.rate)+'/өдөр' : '')+(x.est ? ' · урьдчилсан '+fmt(x.est) : '')+'</span></span>'
+        + '<span style="text-align:right;white-space:nowrap">'
+        + (x.due > 0 ? '<b style="color:var(--bad)">'+fmt(x.due)+'</b>' : '')
+        + (x.bon > 0 ? '<span style="display:block;font-size:12.5px;color:var(--good);font-weight:600">+'+fmt(x.bon)+'</span>' : '')
+        + (!x.due && !x.bon ? '<span class="rdate">дуусаагүй</span>' : '')+'</span></div>';
+    });
+  }
+  // авсан түүх, урьдчилгаа
+  const paidT = D.paid.reduce((t,p)=>t+p.a, 0);
+  const A = (r.advs||[]).slice().sort((a,b) => a.date < b.date ? 1 : (a.date > b.date ? -1 : 0));
+  h += '<div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:12px">'
+    + (D.paid.length ? '<button class="lnk" style="padding:0" onclick="myOpen=myOpen===\'p\'?\'\':\'p\';render()">Авсан '+fmt(paidT)+' '+(myOpen === 'p' ? '⌃' : '›')+'</button>' : '')
+    + (A.length ? '<button class="lnk" style="padding:0" onclick="myOpen=myOpen===\'a\'?\'\':\'a\';render()">Урьдчилгаа '+fmt(AB)+' '+(myOpen === 'a' ? '⌃' : '›')+'</button>' : '')
+    + '</div>';
+  if(myOpen === 'p'){
+    h += '<div style="margin-top:6px">';
+    D.paid.forEach(p => {
+      h += '<div style="display:flex;justify-content:space-between;gap:8px;padding:7px 0;border-top:1px solid #EFF2EE;font-size:13.5px">'
+        + '<span style="min-width:0">'+esc(p.n)+'<span class="rdate" style="display:block">'+shortDate(p.dt)+' · '
+        + (p.k === 'w' ? 'цалин'+(p.dd ? ' '+nd(p.dd)+' өдөр' : '') : esc(p.note || 'урамшуулал'))+'</span></span>'
+        + '<b style="white-space:nowrap">'+fmt(p.a)+'</b></div>';
+    });
+    h += '</div>';
+  }
+  if(myOpen === 'a'){
+    h += '<div style="margin-top:6px">';
+    A.forEach(a => {
+      h += '<div style="display:flex;justify-content:space-between;gap:8px;padding:7px 0;border-top:1px solid #EFF2EE;font-size:13.5px">'
+        + '<span style="min-width:0">'+(ADVK[a.k]||a.k)+(a.note ? ' · '+esc(a.note) : '')
+        + '<span class="rdate" style="display:block">'+shortDate(a.date)+'</span></span>'
+        + '<b style="white-space:nowrap;color:'+(a.amount > 0 ? '#9A6200' : 'var(--good)')+'">'+(a.amount > 0 ? '+' : '−')+fmt(Math.abs(a.amount))+'</b></div>';
+    });
+    h += '<div style="display:flex;justify-content:space-between;padding:8px 0 0;border-top:1px solid #DDE3DC;font-size:13.5px">'
+      + '<span>Үлдэгдэл</span><b>'+fmt(AB)+'</b></div></div>';
+  }
+  if(D.upd) h += '<div class="rdate" style="margin-top:10px">Бусад ажлын мэдээлэл '+shortDate(D.upd)+'-ны байдлаар.</div>';
+  return h + '</div>';
 }
 
 function rMini(r){
@@ -3670,7 +3818,7 @@ function rMini(r){
 function rCard(r, st){
   if(ui.rEdit === r.id){
     return '<div data-q="'+esc((r.name+' '+(r.role||'')).toLowerCase())+'">'
-      + wForm('re', r.name, r.rate, 'Хадгалах', "saveRosterEdit('"+r.id+"')", r.role, acctOf(r.id)) + '</div>';
+      + wForm('re', r.name, r.rate, 'Хадгалах', "saveRosterEdit('"+r.id+"')", r.role, acctOf(r.id), r.email) + '</div>';
   }
   const tot = st.due + st.bonDue + st.mDue;
   let h = '<div class="card" data-q="'+esc((r.name+' '+(r.role||'')).toLowerCase())+'" style="padding:14px 16px 16px;margin-bottom:10px">'
@@ -3679,7 +3827,8 @@ function rCard(r, st){
     + '<span style="font-size:16.5px;font-weight:700">'+esc(r.name)+'</span>'
     + (r.role ? '<span class="tag" style="margin:0;background:#E6ECEF;color:var(--blue)">'+esc(r.role)+'</span>' : '')
     + (r.team ? '<span class="tag" style="margin:0;background:#EFEAF6;color:#5B4A86">'+esc(r.team)+'</span>' : '')
-    + (st.lead ? '<span class="lead" style="margin:0">удирдагч</span>' : '')+'</div>'
+    + (st.lead ? '<span class="lead" style="margin:0">удирдагч</span>' : '')
+    + (isAdmin() && r.email ? '<span class="tag" style="margin:0;background:#E3EEF6;color:#2E5E86" title="'+esc(r.email)+'">нэвтэрдэг</span>' : '')+'</div>'
     + '<div class="sub" style="margin-top:4px">'+(isAdmin() ? fmt(r.rate)+'/өдөр · ' : '')+st.njobs+' ажил · '+nd(st.days)+' өдөр'
     + (st.bonus > 0 ? ' · урамшуулал '+fmt(st.bonus) : '')
     + (st.mEarn > 0 ? ' · борлуулалт '+fmt(st.mEarn) : '')+'</div></div>'
@@ -4541,7 +4690,9 @@ function addRoster(){
   const r = num(document.getElementById('raRate').value) || 0;
   if(!name){ alert('Нэрээ оруулна уу.'); return; }
   const id = uid();
-  roster.push({id: id, name, rate: r, role: (document.getElementById('raRole').value||'').trim(), owner: admin||me});
+  const em = readEmail('ra', id); if(em === false) return;
+  roster.push(clean({id: id, name, rate: r, role: (document.getElementById('raRole').value||'').trim(), owner: admin||me,
+    email: em || undefined}));
   setAcct(id, readAcct('ra'));
   saveRoster(); ui={}; render();
 }
@@ -4550,9 +4701,11 @@ function saveRosterEdit(rid){
   const r = roster.find(x=>x.id===rid); if(!r) return;
   const name = document.getElementById('reName').value.trim();
   const v = num(document.getElementById('reRate').value);
+  const em = readEmail('re', rid); if(em === false) return;
   if(name) r.name = name;
   if(v>=0) r.rate = v;
   r.role = document.getElementById('reRole').value.trim();
+  if(em) r.email = em; else { delete r.email; delete r.my; }
   setAcct(rid, readAcct('re'));
   saveRoster(); ui={}; render();
 }
