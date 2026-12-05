@@ -1408,6 +1408,9 @@ function cashFlows(){
   ((overhead.find(o => o.kind === 'tadv')||{}).L || []).forEach(a => {
     if(a.k !== 'wo' && a.k !== 'in') F.push({d: a.date, a: -(a.amount||0), k: 'adv'});
   });
+  // удирдагчийн зардлын мөнгө: өгөхөд данснаас гарна, түүнээс хийсэн зардал дахин гарахгүй
+  roster.forEach(r => (r.zmL||[]).forEach(a => F.push({d: a.date, a: -(a.amount||0), k: 'zm'})));
+  zmExpAll().forEach(x => F.push({d: x.dt, a: x.a, k: 'zm'}));
   roster.forEach(r => (r.mpays||[]).forEach(p => F.push({d: p.date, a: -(p.amount||0), k: 'mbon'})));
   taxPays().forEach(p => F.push({d: p.date, a: -(p.amount||0), k: 'tax'}));
   return F.filter(f => f.d && f.a);
@@ -1472,8 +1475,9 @@ function cfParts(y, r){
   const unp = D.accT - D.paidT;
   const M = matCashAt(y, cur ? today() : y+'-12-31');
   const adv = advOutAt(cur ? today() : y+'-12-31');
-  return {prof: r.after, cash: cash, cashJob: cashJob, cashMat: cashMat, unp: unp, acc: D.accT, paid: D.paidT, mPaid: M.paid, mCogs: M.cogs, adv: adv,
-          total: r.after + cash + unp - M.paid + M.cogs - adv};
+  const zm = zmOutAt(cur ? today() : y+'-12-31');
+  return {prof: r.after, cash: cash, cashJob: cashJob, cashMat: cashMat, unp: unp, acc: D.accT, paid: D.paidT, mPaid: M.paid, mCogs: M.cogs, adv: adv, zm: zm,
+          total: r.after + cash + unp - M.paid + M.cogs - adv - zm};
 }
 function cashBreak(y, r){
   const p = cfParts(y, r);
@@ -1491,6 +1495,7 @@ function cashBreak(y, r){
     + (p.mPaid ? ln('Материал худалдан авалт', y+' онд бэлнээр авсан, нийлүүлэгчид төлсөн', sg(-p.mPaid), 'neg') : '')
     + (p.mCogs ? ln('Зарсан, дууссан ажилд гаргасан материалын өртөг', 'ашигт хасагдсан тул буцааж нэмнэ', sg(p.mCogs)) : '')
     + (p.adv ? ln('Ажилчдад өгсөн урьдчилгаа', 'цалингаас суутгагдаагүй үлдэгдэл', sg(-p.adv), p.adv > 0 ? 'neg' : '') : '')
+    + (p.zm ? ln('Удирдагчдын гар дахь мөнгө', p.zm > 0 ? 'зардалд өгсөн − зарцуулсан' : 'өөрийн мөнгөөр төлсөн, нөхөж өгөөгүй', sg(-p.zm), p.zm > 0 ? 'neg' : '') : '')
     + '<div class="ln tot"><span>Мөнгөн урсгал · '+y+'</span><b class="'+(p.total < 0 ? 'neg' : 'pos')+'">'+sg(p.total)+'</b></div>'
     + '</div>';
 }
@@ -1637,7 +1642,7 @@ function cumChart(r, y, cur){
     if(A) cash.push(balAt(me, A, CF));
     else if(i === last) cash.push(CP.total);
     // ашиг (татварын өмнө, ААНОАТ төлөөгүй татвартай хамт хасагдаж нэмэгдэх тул) + бэлэн мөнгө + төлөөгүй ажлын татвар
-    else { const M = matCashAt(y, me); cash.push(c + cashAt(me) + taxOpenAt(y, me) - M.paid + M.cogs - advOutAt(me)); }
+    else { const M = matCashAt(y, me); cash.push(c + cashAt(me) + taxOpenAt(y, me) - M.paid + M.cogs - advOutAt(me) - zmOutAt(me)); }
   }
   if(!Object.keys(r.mo).length && !cash.some(v => v)) return '';
   const W = 340, H = 168, L = 34, R = 10, T = 14, B = 22;
@@ -2319,6 +2324,12 @@ function listView(){
     const D = myData(MY), AB = advBal(MY), G = D.due + D.bon + D.m;
     h += '<button class="advl" style="background:#E3EEF6;color:#2E5E86;margin:10px 0 0" onclick="view=\'roster\';openId=null;ui={};render()">'
       + '<span>Миний цалин · гарт авах '+fmt(G - Math.min(AB, G))+'</span><b>›</b></button>';
+    if(zmHas(MY)){
+      const ZB = zmBal(MY);
+      h += '<button class="advl" style="background:'+(ZB < 0 ? '#FBE9E6;color:#B33A2B' : '#E3EEF6;color:#2E5E86')+';margin:8px 0 0" '
+        + 'onclick="view=\'roster\';openId=null;ui={};render()">'
+        + '<span>Зардлын мөнгө · '+(ZB >= 0 ? 'үлдэгдэл' : 'компани танд өгөх')+'</span><b>'+fmt(Math.abs(ZB))+' ›</b></button>';
+    }
   }
   if(heroOpen){
     const allInc = [], allExp = [];
@@ -2949,7 +2960,7 @@ function detailView(j){
     + '<input id="eDesc" placeholder="'+(isExp ? 'Жишээ: Кабель АС-70' : 'Жишээ: Урьдчилгаа')+'">'
     + '<div style="display:flex;gap:10px">'
     + '<div style="flex:1;min-width:0"><label class="fl" for="eAmt">Дүн (₮)</label>'
-    + '<input id="eAmt" placeholder="0" inputmode="numeric" oninput="liveNum(this)"></div>'
+    + '<input id="eAmt" placeholder="0" inputmode="numeric" oninput="liveNum(this);zmPrev()"></div>'
     + '<div style="flex:1;min-width:0"><label class="fl" for="eDate">Огноо</label>'
     + '<input id="eDate" type="date" value="'+today()+'"></div></div>';
   if(isExp){
@@ -2958,6 +2969,10 @@ function detailView(j){
         '<button class="chip'+(c.k===selCat?' on':'')+'" onclick="pickCat(this,\''+c.k+'\')">'
         + '<i class="cd" style="background:'+c.c+'"></i>'+c.t+'</button>'
       ).join('') + '</div>'
+      + (function(){ const ZR = myRoster(); if(!ZR) return '';
+          const B = zmBal(ZR);
+          return '<div id="zmPrev" class="rdate" style="margin:8px 0 0;padding:8px 10px;background:#E3EEF6;color:#2E5E86;border-radius:8px" data-b="'+B+'">'
+            + 'Таны зардлын мөнгөнөөс хасагдана · үлдэгдэл <b>'+fmt(B)+'</b></div>'; })()
       + '<label class="check" style="min-height:40px"><input type="checkbox" id="eRcpt">'
       + '<span>Баримттай <span class="rdate" style="display:inline">· баримтгүй бол '+jobTaxPct(j)+'% татвар нэмж бүртгэгдэнэ</span></span></label>'
       + '<label class="check" style="min-height:40px;margin-top:0"><input type="checkbox" id="eAsset">Үндсэн хөрөнгө болж үлдэнэ</label>';
@@ -3034,7 +3049,10 @@ function detailView(j){
         + '<div class="bd tap" onclick="toggleECat(\''+it.id+'\')">'
         + '<div class="ds">'+esc(it.desc)+(it.asset ? '<span class="tag">хөрөнгө</span>' : '')
         + (it.receipt === false ? '<span class="tag" style="background:#FBF0D9;color:#7A4F00">баримтгүй</span>' : '')
-        + (isExp && it.auto ? '<span class="tag" style="background:#ECEFF1;color:#5E6B70">автомат</span>' : '')+'</div>'
+        + (isExp && it.auto ? '<span class="tag" style="background:#ECEFF1;color:#5E6B70">автомат</span>' : '')
+        + (isExp && it.pc ? '<span class="tag" style="background:#E3EEF6;color:#2E5E86"'
+            + (isAdmin() ? ' onclick="event.stopPropagation();unPc(\''+it.id+'\')"' : '')+'>'
+            + esc(((roster.find(r => r.id === it.pc)||{}).name || 'удирдагч'))+'-ын мөнгө</span>' : '')+'</div>'
         + '<div class="mt">'+(isExp ? (isBon ? 'Урамшуулал' : c.t)+' · ' : '')+shortDate(it.date)
         + (it.by ? ' · '+esc(shortBy(it.by)) : '')+'</div></div>'
         + '<span class="am">'+(isExp ? '−' : '+')+fmt(it.amount)
@@ -3630,6 +3648,8 @@ function rosterView(){
   if(ui.rAdd && isAdmin()) h += wForm('ra', '', 0, 'Нэмэх', 'addRoster()');
   if(ui.tForm && isAdmin()) h += teamForm(ui.tForm === 1 ? '' : ui.tForm);
   const MINE = myRoster();
+  if(isAdmin()) h += zmSummary();
+  if(MINE && zmHas(MINE)) h += zmCard(MINE);
   if(!isAdmin()){
     h += MINE ? myCard(MINE)
       : '<div class="note" style="margin:0 0 12px">Өөрийн цалин, урьдчилгаагаа харахын тулд эзэн таныг "Ажилчид" жагсаалтад '
@@ -3661,7 +3681,7 @@ function rosterView(){
     return (ST[b.id].due + ST[b.id].bonDue + ST[b.id].mDue) - (ST[a.id].due + ST[a.id].bonDue + ST[a.id].mDue);
   });
   const busy = r => ui.rOpen===r.id || ui.rEdit===r.id || ui.rHist===r.id || ui.rDel===r.id
-    || ui.rBon===r.id || ui.rPay===r.id || ui.rMenu===r.id || ui.rAdv===r.id;
+    || ui.rBon===r.id || ui.rPay===r.id || ui.rMenu===r.id || ui.rAdv===r.id || ui.rZm===r.id;
   const top = sorted.filter(r => owes(r) && r !== MINE), rest = sorted.filter(r => !owes(r) && r !== MINE);
   top.forEach(r => { h += rCard(r, ST[r.id]); });
   if(rest.length){
@@ -3673,6 +3693,140 @@ function rosterView(){
     h += '<div class="note" style="margin-top:10px">Энэ жагсаалтыг зөвхөн эзэн нь удирдана. Ажил дээрээ эндээс ажилтан сонгон нэмж болно.</div>';
   }
   return h;
+}
+
+// ---------- удирдагчийн зардлын мөнгө ----------
+// Эзэн удирдагчид зардалд хэрэглэх мөнгө өгнө (r.zmL). Холбогдсон удирдагч өөрийн утаснаас оруулсан
+// зардал бүр (e.pc = r.id) түүний гарт байгаа мөнгөнөөс автоматаар хасагдана. Нэг хүнд нэг нийт үлдэгдэл.
+const ZMK = {give: 'Мөнгө өгсөн', back: 'Буцааж авсан'};
+const zmGiven = (r, t) => (r.zmL||[]).filter(a => !t || (a.date && a.date <= t)).reduce((s,a)=>s+(a.amount||0), 0);
+// харагдах ажлуудаас + (инженерт) эзний бичсэн товчооноос
+function zmExp(r){
+  const out = [];
+  jobs.forEach(j => (j.expenses||[]).forEach(e => {
+    if(e.pc === r.id && !e.auto) out.push(clean({id: j.id, n: j.name, e: e.id, dt: e.date||'', a: e.amount||0, ds: e.desc||'',
+      nr: e.receipt === false ? 1 : undefined}));
+  }));
+  if(!isAdmin() && r.my && r.my.zx){
+    const vis = {}; jobs.forEach(j => { vis[j.id] = 1; });
+    r.my.zx.forEach(x => { if(!vis[x.id]) out.push(x); });
+  }
+  return out.sort((a,b) => a.dt < b.dt ? 1 : (a.dt > b.dt ? -1 : 0));
+}
+const zmExpAll = () => roster.reduce((o,r) => o.concat(zmExp(r)), []);
+const zmHas = r => !!((r.zmL||[]).length || zmExp(r).length);
+const zmBal = r => Math.round(zmGiven(r) - zmExp(r).reduce((t,x)=>t+x.a, 0));
+const zmOutAt = t => roster.reduce((s,r) => s + zmGiven(r, t) - zmExp(r).filter(x => x.dt && x.dt <= t).reduce((u,x)=>u+x.a, 0), 0);
+function zmPrev(){
+  const el = document.getElementById('zmPrev'); if(!el) return;
+  const B = parseFloat(el.getAttribute('data-b')) || 0;
+  const a = num((document.getElementById('eAmt')||{}).value || '') || 0;
+  el.innerHTML = 'Таны зардлын мөнгөнөөс хасагдана · үлдэгдэл <b>'+fmt(B)+'</b>'
+    + (a > 0 ? ' → <b style="color:'+(B - a < 0 ? 'var(--bad)' : 'inherit')+'">'+fmt(B - a)+'</b>' : '');
+}
+function zmHist(r){
+  const L = (r.zmL||[]).map(a => ({dt: a.date||'', a: a.amount||0, t: (ZMK[a.k]||a.k)+(a.note ? ' · '+esc(a.note) : ''), k: a.k}))
+    .concat(zmExp(r).map(x => ({dt: x.dt, a: -x.a, t: esc(x.ds)+'<span style="color:var(--muted)"> · '+esc(x.n)+'</span>'
+      + (x.nr ? ' <span class="tag" style="background:#FBF0D9;color:#7A4F00;margin:0">баримтгүй</span>' : ''), k: 'exp'})))
+    .sort((a,b) => a.dt < b.dt ? 1 : (a.dt > b.dt ? -1 : 0));
+  let h = '';
+  L.forEach(x => {
+    h += '<div style="display:flex;justify-content:space-between;gap:8px;padding:7px 0;border-top:1px solid #EFF2EE;font-size:13.5px">'
+      + '<span style="min-width:0">'+x.t+'<span class="rdate" style="display:block">'+shortDate(x.dt)+(x.k === 'exp' ? ' · зардал' : '')+'</span></span>'
+      + '<b style="white-space:nowrap;color:'+(x.k === 'give' ? '#2E5E86' : (x.k === 'back' ? 'var(--muted)' : 'var(--bad)'))+'">'
+      + (x.a > 0 ? '+' : '\u2212')+fmt(Math.abs(x.a))+'</b></div>';
+  });
+  const E = zmExp(r), g = (r.zmL||[]).filter(a => a.amount > 0).reduce((t,a)=>t+a.amount, 0);
+  const bk = -(r.zmL||[]).filter(a => a.amount < 0).reduce((t,a)=>t+a.amount, 0);
+  const sp = E.reduce((t,x)=>t+x.a, 0), nr = E.filter(x => x.nr);
+  h += '<div style="display:flex;justify-content:space-between;gap:8px;padding:8px 0 0;border-top:1px solid #DDE3DC;font-size:13px">'
+    + '<span style="min-width:0">Өгсөн '+fmt(g)+(bk ? ' · буцаасан '+fmt(bk) : '')+' · зарцуулсан '+fmt(sp)
+    + (nr.length ? '<span class="rdate" style="display:block">баримтгүй '+nr.length+' зардал · '+fmt(nr.reduce((t,x)=>t+x.a,0))+'</span>' : '')+'</span>'
+    + '<b style="white-space:nowrap">'+fmt(zmBal(r))+'</b></div>';
+  return h;
+}
+function zmBox(r){
+  const B = zmBal(r), k = ui.zmK || '';
+  let h = '<div class="inf" style="margin-top:10px">'
+    + '<div style="display:flex;justify-content:space-between;align-items:baseline">'
+    + '<span style="font-weight:700">Зардлын мөнгө</span>'
+    + '<b style="color:'+(B < 0 ? 'var(--bad)' : '#2E5E86')+'">'+(B < 0 ? 'нөхөж өгөх ' : '')+fmt(Math.abs(B))+'</b></div>'
+    + '<div class="rdate" style="margin:2px 0 8px">'+(r.email ? esc(r.name)+' апп-даа оруулсан зардал бүр энэ мөнгөнөөс автоматаар хасагдана.'
+        : 'Энэ хүн апп-д нэвтэрдэггүй. "Засах" хэсэгт нэвтрэх имэйлийг нь холбовол оруулсан зардал нь автоматаар хасагдана.')+'</div>';
+  if(k){
+    h += '<div class="chips">'+[['give', B < 0 ? 'Өгөх / нөхөх' : 'Мөнгө өгөх']].concat(B > 0 ? [['back','Буцааж авсан']] : [])
+        .map(x => '<button class="chip'+(x[0] === k ? ' on' : '')+'" onclick="ui.zmK=\''+x[0]+'\';render()">'+x[1]+'</button>').join('')+'</div>'
+      + '<div style="display:flex;gap:10px">'
+      + '<div style="flex:1.2;min-width:0"><label class="fl" for="zmAmt">Дүн (₮)</label>'
+      + '<input id="zmAmt" inputmode="numeric" placeholder="0" oninput="liveNum(this)"'
+      + ((k === 'back' && B > 0) || (k === 'give' && B < 0) ? ' value="'+group(String(Math.abs(B)))+'"' : '')+'></div>'
+      + '<div style="flex:1;min-width:0"><label class="fl" for="zmDate">Огноо</label>'
+      + '<input id="zmDate" type="date" value="'+today()+'"></div></div>'
+      + '<input id="zmNote" placeholder="Тэмдэглэл (жишээ: Хубилай буудлын зардалд)" style="margin-top:8px">'
+      + '<div class="btns"><button class="btn" onclick="saveZm(\''+r.id+'\')">Хадгалах</button>'
+      + '<button class="btn ghost" onclick="ui.zmK=\'\';render()">Болих</button></div>';
+  } else {
+    h += '<div style="display:flex;gap:8px">'
+      + '<button class="btn" style="flex:1;min-height:42px;white-space:nowrap" onclick="ui.zmK=\'give\';render()">'+(B < 0 ? 'Нөхөж өгөх' : 'Мөнгө өгөх')+'</button>'
+      + (B > 0 ? '<button class="btn ghost" style="flex:none;width:auto;min-height:42px;padding:0 14px;white-space:nowrap" onclick="ui.zmK=\'back\';render()">Буцааж авсан</button>' : '')
+      + '</div>';
+  }
+  if(zmHas(r)) h += '<div class="rdate" style="margin:12px 0 4px;font-weight:600">Түүх</div>' + zmHist(r);
+  h += '<button class="lnk" style="margin-top:8px;padding:0" onclick="ui={};render()">Хаах</button>';
+  return h + '</div>';
+}
+function saveZm(rid){
+  if(!isAdmin()) return;
+  const r = roster.find(x => x.id === rid); if(!r) return;
+  const k = ui.zmK || 'give';
+  let amt = Math.round(Math.abs(num((document.getElementById('zmAmt')||{}).value || '')));
+  const dt = (document.getElementById('zmDate')||{}).value || today();
+  const note = ((document.getElementById('zmNote')||{}).value || '').trim();
+  if(!(amt > 0)){ alert('Дүнгээ оруулна уу.'); return; }
+  if(k === 'back') amt = Math.min(amt, Math.max(0, zmBal(r)));
+  if(!(amt > 0)) return;
+  r.zmL = (r.zmL||[]).concat([clean({id: uid(), k: k, amount: k === 'back' ? -amt : amt, date: dt, note: note || undefined, by: me||''})]);
+  saveRoster(); ui = {rZm: rid}; render();
+}
+// эзэн: компани шууд төлсөн зардлыг удирдагчийн мөнгөнөөс хасахгүй болгох
+function unPc(eid){
+  if(!isAdmin()) return;
+  const j = jobs.find(x=>x.id===openId); if(!j) return;
+  const e = j.expenses.find(x=>x.id===eid); if(!e || !e.pc) return;
+  const nm = (roster.find(r => r.id === e.pc)||{}).name || 'удирдагч';
+  if(!confirm('"'+e.desc+'" зардлыг '+nm+'-ын мөнгөнөөс хасахгүй (компани шууд төлсөн) болгох уу?')) return;
+  delete e.pc; save(); render();
+}
+// эзэнд: удирдагчдын гарт байгаа мөнгө
+function zmSummary(){
+  const L = roster.filter(zmHas).map(r => ({r: r, b: zmBal(r)})).filter(x => x.b !== 0);
+  if(!L.length) return '';
+  const T = L.reduce((t,x)=>t+x.b, 0);
+  let h = '<div class="card" style="padding:12px 16px;margin-bottom:12px;border-left:4px solid #2E5E86">'
+    + '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">'
+    + '<span style="font-weight:700">Удирдагчдын гарт байгаа мөнгө</span><b style="color:#2E5E86">'+fmt(T)+'</b></div>';
+  L.forEach(x => {
+    h += '<button class="lnk" style="display:flex;justify-content:space-between;width:100%;padding:6px 0 0;color:inherit;font-weight:500" '
+      + 'onclick="ui={rZm:\''+x.r.id+'\'};render();var c=document.querySelector(\'.inf\');if(c&&c.scrollIntoView)c.scrollIntoView({block:\'center\'})">'
+      + '<span>'+esc(x.r.name)+'</span><span style="color:'+(x.b < 0 ? 'var(--bad)' : 'inherit')+'">'
+      + (x.b < 0 ? 'нөхөх ' : '')+fmt(Math.abs(x.b))+' ›</span></button>';
+  });
+  return h + '</div>';
+}
+// удирдагчид: өөрийн зардлын мөнгө
+let zmOpen = false;
+function zmCard(r){
+  if(isAdmin()) return '';
+  const B = zmBal(r);
+  let h = '<div class="card" style="padding:14px 16px 16px;margin-bottom:12px;border-left:4px solid '+(B < 0 ? 'var(--bad)' : '#2E5E86')+'">'
+    + '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">'
+    + '<span style="font-size:16.5px;font-weight:700">Зардлын мөнгө</span>'
+    + '<b style="font-size:18px;color:'+(B < 0 ? 'var(--bad)' : '#2E5E86')+'">'+fmt(Math.abs(B))+'</b></div>'
+    + '<div class="rdate" style="margin-top:2px">'+(B >= 0 ? 'Гарт байгаа үлдэгдэл. Таны оруулсан зардал бүр эндээс хасагдана.'
+        : 'Өгсөн мөнгөнөөс илүү зарцуулсан — компани танд нөхөж өгнө.')+'</div>'
+    + '<button class="lnk" style="margin-top:8px;padding:0" onclick="zmOpen=!zmOpen;render()">Түүх '+(zmOpen ? '⌃' : '›')+'</button>';
+  if(zmOpen) h += '<div style="margin-top:6px">'+zmHist(r)+'</div>';
+  return h + '</div>';
 }
 
 // ---------- инженерийн "Миний цалин" ----------
@@ -3722,8 +3876,10 @@ function syncMy(){
     if(!r.email){ if(r.my){ delete r.my; ch = true; } return; }
     const c = myCalc(r);
     const st = rosterStats(r);
+    const zx = zmExp(r).filter(x => { const j = jobs.find(q => q.id === x.id); return !(j && (j.members||[]).indexOf(r.email) >= 0); });
     const nx = {rows: c.rows, paid: c.paid.slice(0, 80), m: Math.round(st.mDue||0)};
-    const old = r.my ? {rows: r.my.rows, paid: r.my.paid, m: r.my.m} : null;
+    if(zx.length) nx.zx = zx;
+    const old = r.my ? clean({rows: r.my.rows, paid: r.my.paid, m: r.my.m, zx: r.my.zx}) : null;
     if(stab(old) !== stab(nx)){ r.my = Object.assign(nx, {upd: today()}); ch = true; }
   });
   if(ch) saveRoster();
@@ -3812,6 +3968,7 @@ function rMini(r){
     + (function(){ const x = [r.role ? esc(r.role) : '', r.team ? esc(r.team) : '', isAdmin() ? fmt(r.rate)+'/өдөр' : ''].filter(Boolean).join(' · ');
         return x ? '<span style="font-size:12.5px;color:var(--muted)"> · '+x+'</span>' : ''; })()+'</span>'
     + (isAdmin() && advBal(r) > 0 ? '<span style="font-size:12.5px;color:#9A6200;white-space:nowrap;flex:none">урьдчилгаа '+fmt(advBal(r))+'</span>' : '')
+    + (isAdmin() && zmHas(r) && zmBal(r) ? '<span style="font-size:12.5px;color:#2E5E86;white-space:nowrap;flex:none">гарт '+fmt(zmBal(r))+'</span>' : '')
     + '<span style="color:var(--muted);display:flex;flex:none">'+IC.chev+'</span></button>';
 }
 
@@ -3839,6 +3996,7 @@ function rCard(r, st){
     h += '<div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:10px;padding:10px;background:#F2F5F1;border-radius:10px">'
       + (rosterJobs(r).length ? '<button class="small" onclick="openRBon(\''+r.id+'\')">Урамшуулал</button>' : '')
       + '<button class="small" onclick="ui={rAdv:\''+r.id+'\'};render()">Урьдчилгаа</button>'
+      + (r.email || zmHas(r) ? '<button class="small" onclick="ui={rZm:\''+r.id+'\',zmK:\'give\'};render()">Зардлын мөнгө</button>' : '')
       + '<button class="small" onclick="ui={rEdit:\''+r.id+'\'};render()">Засах</button>'
       + '<button class="small warn" onclick="ui={rDel:\''+r.id+'\'};render()">Устгах</button></div>';
   }
@@ -3849,6 +4007,12 @@ function rCard(r, st){
       + '<b>'+fmt(AB)+' ›</b></button>';
   }
   if(isAdmin() && ui.rAdv === r.id) h += advBox(r);
+  if(isAdmin() && zmHas(r) && ui.rZm !== r.id){
+    const ZB = zmBal(r);
+    h += '<button class="advl" style="background:#E3EEF6;color:#2E5E86" onclick="ui={rZm:\''+r.id+'\'};render()"><span>Зардлын мөнгө · '
+      + (ZB >= 0 ? 'гарт байгаа үлдэгдэл' : 'компани нөхөж өгөх')+'</span><b>'+fmt(Math.abs(ZB))+' ›</b></button>';
+  }
+  if(isAdmin() && ui.rZm === r.id) h += zmBox(r);
   h += '<div style="display:flex;justify-content:space-between;align-items:flex-end;gap:8px;margin-top:10px">'
     + '<div><div class="mlabel">Авах цалин</div>'
     + '<div style="font-size:20px;font-weight:700;margin-top:2px;color:'+(st.due>0?'var(--bad)':'var(--good)')+'">'+fmt(st.due)+'</div></div>'
@@ -5222,6 +5386,8 @@ function addEntry(){
   if(tab === 'exp'){
     const rc = document.getElementById('eRcpt');
     entry.receipt = !!(rc && rc.checked);
+    const ZR = myRoster();
+    if(ZR) entry.pc = ZR.id;     // удирдагчийн гарт өгсөн мөнгөнөөс гарсан
     j.expenses.push(entry);
     taxRowFor(j, entry);
   } else {
