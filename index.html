@@ -381,7 +381,7 @@ function expFT(k){ expFilter = efOn(k) ? expFilter.filter(x => x !== k) : expFil
 let heroOpen = false, jobFilter = '', openCat = false;
 let overhead = [], oshadow = {}, oCat = 'acc', cpYear = null;
 let cpOpenM = false, cpOpenD = false, txYear = null, txOpenL = false, txOpenP = false, cfOpen = false;
-let sups = [], supShadow = {};
+let sups = [], supShadow = {}, buyers = [], crCache = null;
 let openId = null, tab = 'exp', newJob = false, editContract = false, view = 'list';
 
 const fmt = n => new Intl.NumberFormat('mn-MN',{maximumFractionDigits:0}).format(Math.round(n||0)) + '\u20AE';
@@ -540,7 +540,8 @@ function saveOH(){
 
 function saveSup(){
   if(!me || !window.FB || !canMat()) return;
-  sups.forEach(x => {
+  crCache = null;
+  sups.concat(buyers).forEach(x => {
     const cur = JSON.stringify(x);
     if(supShadow[x.id] === cur) return;
     supShadow[x.id] = cur;
@@ -550,7 +551,7 @@ function saveSup(){
     } catch(e) { syncErr = e.code || e.message || 'алдаа'; setTimeout(render, 0); }
   });
   Object.keys(supShadow).forEach(id => {
-    if(!sups.some(x => x.id === id)){
+    if(!sups.some(x => x.id === id) && !buyers.some(x => x.id === id)){
       delete supShadow[id];
       try { FB.deleteDoc(FB.doc(FB.db, 'sup', id)).catch(()=>{}); } catch(e) {}
     }
@@ -644,8 +645,11 @@ function subscribe(){
   F.onSnapshot(
     F.query(F.collection(F.db, 'sup'), F.where('owner', '==', admin || me)),
     snap => {
-      sups = snap.docs.map(d => ({...d.data(), id: d.id, pays: (d.data().pays)||[]}));
-      supShadow = {}; sups.forEach(x => supShadow[x.id] = JSON.stringify(x));
+      const all = snap.docs.map(d => ({...d.data(), id: d.id, pays: (d.data().pays)||[]}));
+      sups = all.filter(x => x.kind !== 'buyer');
+      buyers = all.filter(x => x.kind === 'buyer');
+      supShadow = {}; all.forEach(x => supShadow[x.id] = JSON.stringify(x));
+      crCache = null;
       cloudRender();
     },
     ()=>{}
@@ -896,7 +900,7 @@ function navCur(){
   if(openId && jobs.some(j=>j.id===openId)) return view === 'list' ? 'list' : 'more';
   if(['assets','types','done','more','oh','coprof','tax'].indexOf(view) >= 0) return 'more';
   if(view === 'roster') return 'roster';
-  if((view === 'stock' || view === 'sup') && canMat()) return 'stock';
+  if((view === 'stock' || view === 'sup' || view === 'buyer') && canMat()) return 'stock';
   return 'list';
 }
 function bottomNav(){
@@ -1328,6 +1332,7 @@ function jobRecDate(j){
 }
 // материалын гүйлгээний ашиг тооцогдох өдөр (ажилд гаргасан бол ажлын дагуу; хүлээгдэж байвал null)
 function mvRecDate(mv){
+  if(mv.type === 'sell' && mv.pay === 'credit') return (crMap()[mv.id] || {}).d || null;
   if(mv.type !== 'job') return mv.date;
   const j = jobs.find(x => x.id === mv.jobId);
   return j ? jobRecDate(j) : mv.date;
@@ -1398,10 +1403,11 @@ function cashFlows(){
     });
   });
   stock.forEach(it => {
-    (it.moves||[]).forEach(m => { if(m.type === 'sell') F.push({d: m.date, a: (m.qty||0) * (m.price||0), k: 'sell'}); });
+    (it.moves||[]).forEach(m => { if(m.type === 'sell' && m.pay !== 'credit') F.push({d: m.date, a: (m.qty||0) * (m.price||0), k: 'sell'}); });
     (it.buys||[]).forEach(b => { if(!b.sup) F.push({d: b.date, a: -(b.qty||0) * (b.cost||0), k: 'buy'}); });
   });
   sups.forEach(x => (x.pays||[]).forEach(p => F.push({d: p.date, a: -(p.amount||0), k: 'sup'})));
+  buyers.forEach(x => (x.pays||[]).forEach(p => F.push({d: p.date, a: (p.amount||0), k: 'recv'})));
   ohEntries().forEach(e => { if(!e.nocash) F.push({d: e.date, a: -(e.amount||0), k: 'oh'}); });
   // урьдчилгаа: өгөхөд гарна, буцааж авахад орно, цалингаас суутгахад бэлнээр бага гарна; тэглэх нь мөнгө биш
   roster.forEach(r => (r.advs||[]).forEach(a => { if(a.k !== 'wo' && a.k !== 'mv') F.push({d: a.date, a: -(a.amount||0), k: 'adv'}); }));
@@ -1449,17 +1455,25 @@ function taxOpenAt(y, t){
 function matCashAt(y, t){
   y = String(y);
   const inY = d => String(d||'').slice(0,4) === y && d <= t;
-  let paid = 0, cogs = 0;
+  let paid = 0, cogs = 0, cr = 0;
   stock.forEach(it => {
     (it.buys||[]).forEach(b => { if(!b.sup && inY(b.date)) paid += (b.qty||0) * (b.cost||0); });
     (it.moves||[]).forEach(m => {
+      // зээлийн борлуулалт: бүрэн төлөгдсөн өдрөөр өртөг тооцогдоно; орлогыг доор төлбөрөөр
+      if(m.type === 'sell' && m.pay === 'credit'){
+        const rd = mvRecDate(m);
+        if(rd && inY(rd)){ cogs += mvCost(it, m) * (m.qty||0); cr -= (m.qty||0) * (m.price||0); }
+        return;
+      }
       if(!inY(m.date)) return;
       if(m.type === 'job'){ const j = jobs.find(x => x.id === m.jobId); if(j && jobActiveAt(j, t)) return; }
       cogs += mvCost(it, m) * (m.qty||0);
     });
   });
   sups.forEach(x => (x.pays||[]).forEach(p => { if(inY(p.date)) paid += p.amount||0; }));
-  return {paid: paid, cogs: cogs};
+  // зээлийн төлбөр: тухайн онд орсон − ашигт орсон (бүрэн төлөгдсөн) борлуулалтын дүн = дутуу төлөгдсөнөөс урьдчилж орсон
+  buyers.forEach(x => (x.pays||[]).forEach(p => { if(inY(p.date)) cr += p.amount||0; }));
+  return {paid: paid, cogs: cogs, cr: cr};
 }
 function cfParts(y, r){
   const cur = today().slice(0,4) === String(y);
@@ -1477,7 +1491,7 @@ function cfParts(y, r){
   const adv = advOutAt(cur ? today() : y+'-12-31');
   const zm = zmOutAt(cur ? today() : y+'-12-31');
   return {prof: r.after, cash: cash, cashJob: cashJob, cashMat: cashMat, unp: unp, acc: D.accT, paid: D.paidT, mPaid: M.paid, mCogs: M.cogs, adv: adv, zm: zm,
-          total: r.after + cash + unp - M.paid + M.cogs - adv - zm};
+          mCr: M.cr, total: r.after + cash + unp - M.paid + M.cogs + M.cr - adv - zm};
 }
 function cashBreak(y, r){
   const p = cfParts(y, r);
@@ -1494,6 +1508,7 @@ function cashBreak(y, r){
     + ln('Төлөөгүй татвар', 'ногдсон '+fmt(p.acc)+' − төлсөн '+fmt(p.paid), sg(p.unp))
     + (p.mPaid ? ln('Материал худалдан авалт', y+' онд бэлнээр авсан, нийлүүлэгчид төлсөн', sg(-p.mPaid), 'neg') : '')
     + (p.mCogs ? ln('Зарсан, дууссан ажилд гаргасан материалын өртөг', 'ашигт хасагдсан тул буцааж нэмнэ', sg(p.mCogs)) : '')
+    + (p.mCr ? ln('Зээлээр зарсан материалын төлбөр', 'бүрэн төлөгдөөгүй борлуулалтаас орсон', sg(p.mCr)) : '')
     + (p.adv ? ln('Ажилчдад өгсөн урьдчилгаа', 'цалингаас суутгагдаагүй үлдэгдэл', sg(-p.adv), p.adv > 0 ? 'neg' : '') : '')
     + (p.zm ? ln('Удирдагчдын гар дахь мөнгө', p.zm > 0 ? 'зардалд өгсөн − зарцуулсан' : 'өөрийн мөнгөөр төлсөн, нөхөж өгөөгүй', sg(-p.zm), p.zm > 0 ? 'neg' : '') : '')
     + '<div class="ln tot"><span>Мөнгөн урсгал · '+y+'</span><b class="'+(p.total < 0 ? 'neg' : 'pos')+'">'+sg(p.total)+'</b></div>'
@@ -1642,7 +1657,7 @@ function cumChart(r, y, cur){
     if(A) cash.push(balAt(me, A, CF));
     else if(i === last) cash.push(CP.total);
     // ашиг (татварын өмнө, ААНОАТ төлөөгүй татвартай хамт хасагдаж нэмэгдэх тул) + бэлэн мөнгө + төлөөгүй ажлын татвар
-    else { const M = matCashAt(y, me); cash.push(c + cashAt(me) + taxOpenAt(y, me) - M.paid + M.cogs - advOutAt(me) - zmOutAt(me)); }
+    else { const M = matCashAt(y, me); cash.push(c + cashAt(me) + taxOpenAt(y, me) - M.paid + M.cogs + M.cr - advOutAt(me) - zmOutAt(me)); }
   }
   if(!Object.keys(r.mo).length && !cash.some(v => v)) return '';
   const W = 340, H = 168, L = 34, R = 10, T = 14, B = 22;
@@ -2113,6 +2128,144 @@ function delSup(sid){
   saveSup(); ui = {}; render();
 }
 
+// ---------- худалдан авагч, авлага ----------
+// Худалдан авагч = 'sup' цуглуулгын kind:'buyer' баримт {name, pays:[{id,date,amount,note}]}.
+// Борлуулалт (move type 'sell') дээр buyer = id, pay = 'credit' бол зээл. Авлага = зээлийн борлуулалт − төлбөр.
+const buyerByName = name => { const k = String(name||'').trim().toLowerCase();
+  return k ? (buyers.find(b => String(b.name||'').trim().toLowerCase() === k) || null) : null; };
+function buyerIdOf(name){
+  name = String(name||'').trim(); if(!name) return '';
+  let b = buyerByName(name);
+  if(!b){ b = {id: uid(), kind: 'buyer', name: name, pays: [], owner: admin||me}; buyers.push(b); }
+  return b.id;
+}
+function buyerSales(b){
+  const L = [];
+  stock.forEach(it => (it.moves||[]).forEach(m => { if(m.type === 'sell' && m.buyer === b.id) L.push({it: it, m: m, v: (m.qty||0)*(m.price||0)}); }));
+  return L.sort((a,c) => a.m.date < c.m.date ? -1 : (a.m.date > c.m.date ? 1 : 0));
+}
+const buyerCredit = b => buyerSales(b).filter(x => x.m.pay === 'credit').reduce((t,x)=>t+x.v, 0);
+const buyerPaid = b => (b.pays||[]).reduce((t,p)=>t+(p.amount||0), 0);
+const buyerOwe = b => Math.round(buyerCredit(b) - buyerPaid(b));
+const recvAll = () => buyers.reduce((t,b)=>t+Math.max(0, buyerOwe(b)), 0);
+const buyerLast = b => { const S = buyerSales(b); return S.length ? S[S.length-1].m.date : ''; };
+// зээлийн борлуулалт бүр хэзээ бүрэн төлөгдсөн бэ (төлбөрийг эртний борлуулалтаас эхлэн хуваарилна)
+function crMap(){
+  if(crCache) return crCache;
+  const M = {};
+  buyers.forEach(b => {
+    const S = buyerSales(b).filter(x => x.m.pay === 'credit');
+    const P = (b.pays||[]).slice().sort((a,c) => a.date < c.date ? -1 : (a.date > c.date ? 1 : 0));
+    let pi = 0, avail = 0, lastD = '', stop = false;
+    S.forEach(x => {
+      if(stop){ M[x.m.id] = null; return; }
+      while(avail < x.v - 0.5 && pi < P.length){ avail += P[pi].amount||0; lastD = P[pi].date||''; pi++; }
+      if(avail >= x.v - 0.5){ avail -= x.v; M[x.m.id] = {d: lastD > x.m.date ? lastD : x.m.date}; }
+      else { M[x.m.id] = null; stop = true; }
+    });
+  });
+  // худалдан авагчгүй (устгагдсан) зээлийн борлуулалт — төлөгдөөгүй
+  crCache = M;
+  return M;
+}
+function buyerFields(){
+  const pay = ui.mvPay === 'credit' ? 'credit' : 'cash';
+  const recent = buyers.slice().sort((a,b) => buyerLast(a) < buyerLast(b) ? 1 : -1).slice(0, 6);
+  const bx = buyerByName(ui.mvB);
+  let h = '<label class="fl" for="mvBuyer">Худалдан авагч</label>'
+    + '<input id="mvBuyer" list="buyerList" autocomplete="off" placeholder="Нэр (өмнө зарсан бол сонгоно)" value="'+esc(ui.mvB||'')+'" '
+    + 'oninput="ui.mvB=this.value" onchange="ui.mvB=this.value;render()">'
+    + '<datalist id="buyerList">'+buyers.map(b => '<option value="'+esc(b.name)+'"></option>').join('')+'</datalist>';
+  if(recent.length){
+    h += '<div class="chips" style="margin:6px 0 0">'
+      + recent.map(b => '<button class="chip'+(bx && bx.id === b.id ? ' on' : '')+'" '
+          + 'onclick="pickBuyer(\''+b.id+'\')">'+esc(b.name)
+          + (buyerOwe(b) > 0 ? '<span style="color:#9A6200;font-size:12px;margin-left:6px">'+fmt(buyerOwe(b))+'</span>' : '')+'</button>').join('')
+      + '</div>';
+  }
+  h += '<div class="fl">Төлбөр</div><div class="chips" style="margin:0">'
+    + '<button class="chip'+(pay === 'cash' ? ' on' : '')+'" onclick="ui.mvPay=\'cash\';render()">Бэлэн</button>'
+    + '<button class="chip'+(pay === 'credit' ? ' on' : '')+'" onclick="ui.mvPay=\'credit\';render()">Зээл</button></div>';
+  if(bx && buyerOwe(bx) > 0) h += '<div class="rdate" style="margin-top:4px">'+esc(bx.name)+' — өмнөх авлага '+fmt(buyerOwe(bx))+'</div>';
+  return h;
+}
+function pickBuyer(id){ const b = buyers.find(x => x.id === id); if(b){ ui.mvB = b.name; render(); } }
+function receiveBuyer(bid){
+  if(!isAdmin()) return;
+  const b = buyers.find(x => x.id === bid); if(!b) return;
+  const amt = Math.round(Math.abs(num((document.getElementById('brAmt')||{}).value || '')));
+  const dt = (document.getElementById('brDate')||{}).value || today();
+  const note = ((document.getElementById('brNote')||{}).value || '').trim();
+  if(!(amt > 0)){ alert('Авсан дүнгээ оруулна уу.'); return; }
+  b.pays = (b.pays||[]).concat([clean({id: uid(), date: dt, amount: amt, note: note || undefined, by: me||''})]);
+  saveSup(); ui = {}; render();
+}
+function delBuyerPay(bid, pid){
+  if(!isAdmin()) return;
+  const b = buyers.find(x => x.id === bid); if(!b) return;
+  if(!confirm('Энэ төлбөрийн бүртгэлийг устгах уу?')) return;
+  b.pays = (b.pays||[]).filter(p => p.id !== pid);
+  saveSup(); render();
+}
+function buyerView(){
+  const tot = recvAll();
+  const L = buyers.slice().sort((a,b) => (buyerOwe(b) - buyerOwe(a)) || (buyerLast(a) < buyerLast(b) ? 1 : -1));
+  let h = '<button class="link" onclick="view=\'stock\';ui={};render()">← Материал</button>'
+    + '<div class="sechd" style="margin-top:0"><h2 style="font-size:22px">Худалдан авагч, авлага</h2></div>'
+    + '<div class="total" style="background:'+(tot>0?'#FBF0D9':'#E6F0EA')+'">'
+    + '<span><span style="display:block;font-size:14px;font-weight:500">Нийт авлага</span>'
+    + '<span class="rdate">'+L.filter(b => buyerOwe(b) > 0).length+' худалдан авагчаас</span></span>'
+    + '<b style="color:'+(tot>0?'#9A6200':'var(--good)')+'">'+fmt(tot)+'</b></div>';
+  if(!L.length){
+    return h + '<div class="empty">Худалдан авагч алга. Материал зарахдаа худалдан авагчийн нэрийг оруулахад энд бүртгэгдэнэ.</div>';
+  }
+  L.forEach(b => {
+    const S = buyerSales(b), all = S.reduce((t,x)=>t+x.v, 0), cr = buyerCredit(b), pa = buyerPaid(b), ow = cr - pa;
+    h += '<div class="card" style="padding:14px 16px 16px;margin-bottom:10px">'
+      + '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">'
+      + '<div style="min-width:0"><div style="font-size:16.5px;font-weight:700">'+esc(b.name)+'</div>'
+      + '<div class="sub" style="margin-top:3px">Авсан '+fmt(all)+(cr ? ' · зээлээр '+fmt(cr)+' · төлсөн '+fmt(pa) : ' · бүгд бэлнээр')+'</div></div>'
+      + '<div style="text-align:right;flex:none"><div class="mlabel">'+(ow < 0 ? 'Илүү төлсөн' : 'Авлага')+'</div>'
+      + '<div style="font-size:19px;font-weight:700;color:'+(ow > 0 ? '#9A6200' : 'var(--good)')+'">'+fmt(Math.abs(ow))+'</div></div></div>';
+    if(isAdmin() && ui.brPay === b.id){
+      h += '<div class="inf" style="margin-top:10px">'
+        + '<div style="display:flex;gap:10px">'
+        + '<div style="flex:1.2;min-width:0"><label class="fl" for="brAmt">Авсан дүн (₮)</label>'
+        + '<input id="brAmt" inputmode="numeric" oninput="liveNum(this)" value="'+(ow > 0 ? group(String(ow)) : '')+'"></div>'
+        + '<div style="flex:1;min-width:0"><label class="fl" for="brDate">Огноо</label>'
+        + '<input id="brDate" type="date" value="'+today()+'"></div></div>'
+        + '<input id="brNote" placeholder="Тэмдэглэл (жишээ: дансаар)" style="margin-top:8px">'
+        + '<div class="btns"><button class="btn" style="background:var(--good)" onclick="receiveBuyer(\''+b.id+'\')">Хадгалах</button>'
+        + '<button class="btn ghost" onclick="ui={};render()">Болих</button></div></div>';
+    } else if(isAdmin() && ow > 0){
+      h += '<button class="btn" style="background:var(--good);margin-top:10px;min-height:46px" '
+        + 'onclick="ui={brPay:\''+b.id+'\'};render()">Төлбөр авсан · '+fmt(ow)+'</button>';
+    }
+    h += '<div style="display:flex;justify-content:flex-end;margin-top:4px">'
+      + '<button class="lnk" onclick="ui={brHist:'+(ui.brHist===b.id?'0':'\''+b.id+'\'')+'};render()">Түүх '
+      + (ui.brHist===b.id ? '⌃' : '›')+'</button></div>';
+    if(ui.brHist === b.id){
+      const ev = S.map(x => ({d: x.m.date||'', t: x.m.pay === 'credit' ? 'cr' : 'cash',
+          txt: esc(x.it.name)+' · '+nd(x.m.qty)+' ш × '+fmt(x.m.price)
+            + '<span class="rdate" style="display:block">'+(x.m.pay === 'credit' ? 'зээл'+(mvRecDate(x.m) ? ' · төлөгдсөн ✓' : '') : 'бэлэн')+'</span>',
+          v: x.v}))
+        .concat((b.pays||[]).map(p => ({d: p.date||'', t: 'pay', id: p.id, txt: 'Төлбөр авсан'+(p.note ? ' · '+esc(p.note) : ''), v: p.amount||0})))
+        .sort((a,c) => a.d < c.d ? 1 : (a.d > c.d ? -1 : (a.t === 'pay' ? -1 : 1)));
+      h += '<div class="lrows" style="margin:10px 0 0">';
+      ev.forEach(e => {
+        h += '<div class="erow"><span class="dot" style="background:'+(e.t === 'cr' ? '#C98A1A' : 'var(--good)')+'"></span>'
+          + '<div class="bd"><div class="ds" style="font-size:14px">'+e.txt+'</div><div class="mt">'+shortDate(e.d)+'</div></div>'
+          + '<span class="am" style="color:'+(e.t === 'pay' ? 'var(--good)' : 'inherit')+'">'+(e.t === 'pay' ? '+' : '')+fmt(e.v)+'</span>'
+          + (e.t === 'pay' && isAdmin() ? '<button class="x" aria-label="Устгах" onclick="delBuyerPay(\''+b.id+'\',\''+e.id+'\')">×</button>' : '')
+          + '</div>';
+      });
+      h += '</div>';
+    }
+    h += '</div>';
+  });
+  return h;
+}
+
 function supView(){
   const tot = supOweAll();
   const L = sups.slice().sort((a,b)=>supOwe(b)-supOwe(a));
@@ -2231,6 +2384,7 @@ function render(){
   if(!window.FB){ document.getElementById('app').innerHTML =
     '<div class="note" style="padding:40px 0;text-align:center">Ачаалж байна…</div>'; return; }
   if(!me){ document.getElementById('app').innerHTML = authView(); return; }
+  crCache = null;
   if(!booted){ document.getElementById('app').innerHTML =
     '<div class="note" style="padding:40px 0;text-align:center">Өгөгдөл ачаалж байна…</div>'; return; }
   const job = jobs.find(j=>j.id===openId);
@@ -2242,6 +2396,7 @@ function render(){
   else if(view === 'roster') html = rosterView();
   else if(view === 'stock' && canMat()) html = stockView();
   else if(view === 'sup' && canMat()) html = supView();
+  else if(view === 'buyer' && canMat()) html = buyerView();
   else if(view === 'oh' && isAdmin()) html = ohView();
   else if(view === 'coprof' && isAdmin()) html = coProfView();
   else if(view === 'tax' && isAdmin()) html = taxView();
@@ -3151,7 +3306,7 @@ function stockView(){
     + '<div class="pval" style="color:#8FD3AE">'+fmt(left)+'</div></div>'
     + '<div class="pair"><div class="plabel">Материалын ашиг'+(sbAll > 0 ? ' (компанид)' : '')+'</div>'
     + '<div class="pval '+(prof<0?'neg':'pos')+'">'+fmt(prof)+'</div>'
-    + (pend ? '<div style="font-size:11.5px;opacity:.75;margin-top:3px">үүнээс '+fmt(pend)+' ажлын мөнгө орохыг хүлээж буй</div>' : '')
+    + (pend ? '<div style="font-size:11.5px;opacity:.75;margin-top:3px">үүнээс '+fmt(pend)+' ажлын мөнгө, зээлийн төлбөр орохыг хүлээж буй</div>' : '')
     + '</div></div>'
     + '<div class="meta"><div><div class="mlabel">Нэр төрөл</div><div class="mval">'+stock.length+'</div></div>'
     + '<div><div class="mlabel">Гарсан дүн</div><div class="mval">'+fmt(sold)+'</div></div>'
@@ -3162,6 +3317,9 @@ function stockView(){
   h += '<button class="navbtn" onclick="view=\'sup\';ui={};render()">'
     + '<span>Нийлүүлэгч, өглөг</span><span style="color:'+(supOweAll() > 0 ? 'var(--bad)' : 'var(--muted)')+'">'
     + (supOweAll() > 0 ? 'өглөг '+fmt(supOweAll()) : sups.length+' нийлүүлэгч')+' ›</span></button>';
+  h += '<button class="navbtn" onclick="view=\'buyer\';ui={};render()">'
+    + '<span>Худалдан авагч, авлага</span><span style="color:'+(recvAll() > 0 ? '#9A6200' : 'var(--muted)')+'">'
+    + (recvAll() > 0 ? 'авлага '+fmt(recvAll()) : buyers.length+' худалдан авагч')+' ›</span></button>';
 
   const allM = [];
   stock.forEach(it => (it.moves||[]).forEach(m => allM.push({m: m, it: it})));
@@ -3302,6 +3460,7 @@ function moveForm(it, kind, preJob){
     + 'value="'+(ui.mvP!==undefined?ui.mvP:'')+'" onchange="ui.mvP=this.value;render()"></div>'
     + '<input id="mvDate" type="date" value="'+(ui.mvD||today())+'" onchange="ui.mvD=this.value" style="margin-top:8px">';
 
+  if(kind === 'sell') h += buyerFields();
   // борлуулагч
   const want = ui.mvS !== undefined ? ui.mvS : lastSeller;
   const sel = (want && roster.some(r=>r.id===want)) ? want : '';
@@ -3324,6 +3483,13 @@ function moveForm(it, kind, preJob){
 
   const q = parseFloat(String(ui.mvQ!==undefined?ui.mvQ:'1').replace(',','.'))||0;
   const pr = num(ui.mvP||'')||0;
+  if(q > 0 && pr > 0 && kind === 'sell' && ui.mvPay === 'credit'){
+    const bx = buyerByName(ui.mvB);
+    h += '<div class="rdate" style="margin:8px 0 0;padding:8px 10px;background:#FBF0D9;color:#7A4F00;border-radius:8px">'
+      + 'Зээл: '+fmt(q*pr)+' '+(ui.mvB ? esc(ui.mvB)+'-д авлага' : 'авлага')+' болж бүртгэгдэнэ'
+      + (bx && buyerOwe(bx) > 0 ? ' · нийт '+fmt(buyerOwe(bx) + q*pr)+' болно' : '')
+      + '. Ашиг нь төлбөр бүрэн орсны дараа тооцогдоно.</div>';
+  }
   if(q > 0 && pr > 0){
     const sp = mvSplit(q, pr, it.cost||0, sel ? pct : null);
     const sr = sel ? roster.find(r=>r.id===sel) : null;
@@ -3352,7 +3518,10 @@ function mvRow(it, m, withName){
   const j = jobs.find(y=>y.id===m.jobId);
   const q = m.qty||0, buy = mvCost(it,m)*q, sell = (m.price||0)*q, pf = sell - buy, sb = m.sbon||0;
   const sr = m.seller ? roster.find(r=>r.id===m.seller) : null;
-  const what = m.type==='sell' ? 'Борлуулалт' : 'Ажилд: '+esc(j?j.name:'—');
+  const bx = m.buyer ? buyers.find(b => b.id === m.buyer) : null;
+  const what = m.type==='sell'
+    ? 'Борлуулалт'+(bx ? ' · '+esc(bx.name) : '')+(m.pay === 'credit' ? ' · зээл'+(mvRecDate(m) ? ' ✓' : '') : '')
+    : 'Ажилд: '+esc(j?j.name:'—');
   let h = '<div style="padding:8px 0;border-bottom:1px solid #EFF2EE">'
     + '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px">'
     + '<span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px">'
@@ -3491,8 +3660,14 @@ function doMove(id, kind){
     it.moves.push(Object.assign({id: uid(), type:'job', qty: q, price: pr, cost: it.cost||0, date: dt, jobId: jobId, expenseId: eid}, sx));
     save();
   } else {
+    const bn = ((document.getElementById('mvBuyer')||{}).value || ui.mvB || '').trim();
+    const pay = ui.mvPay === 'credit' ? 'credit' : 'cash';
+    if(pay === 'credit' && !bn){ alert('Зээлээр зарахад худалдан авагчийг оруулна уу.'); return; }
+    const bid = bn ? buyerIdOf(bn) : '';
     it.moves = it.moves || [];
-    it.moves.push(Object.assign({id: uid(), type:'sell', qty: q, price: pr, cost: it.cost||0, date: dt}, sx));
+    it.moves.push(Object.assign({id: uid(), type:'sell', qty: q, price: pr, cost: it.cost||0, date: dt},
+      bid ? {buyer: bid} : {}, pay === 'credit' ? {pay: 'credit'} : {}, sx));
+    if(bid) saveSup();
   }
   saveStock(); ui = {}; render();
 }
