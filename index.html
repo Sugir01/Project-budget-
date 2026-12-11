@@ -3948,7 +3948,7 @@ function myCard(r){
     h += '<div style="margin-top:6px">';
     A.forEach(a => {
       h += '<div style="display:flex;justify-content:space-between;gap:8px;padding:7px 0;border-top:1px solid #EFF2EE;font-size:13.5px">'
-        + '<span style="min-width:0">'+(ADVK[a.k]||a.k)+(a.note ? ' · '+esc(a.note) : '')
+        + '<span style="min-width:0">'+advLabel(r, a)
         + '<span class="rdate" style="display:block">'+shortDate(a.date)+'</span></span>'
         + '<b style="white-space:nowrap;color:'+(a.amount > 0 ? '#9A6200' : 'var(--good)')+'">'+(a.amount > 0 ? '+' : '−')+fmt(Math.abs(a.amount))+'</b></div>';
     });
@@ -4236,6 +4236,7 @@ function payRosterWage(rid){
   const ma = matPayAmt(r);
   if(!list.length && !(ma.amt > 0)){ alert('Ажил сонгоно уу.'); return; }
   let any = false, net = 0, over = 0;
+  const JN = [], JO = [];
   if(ma.amt > 0){
     any = true;
     r.mpays = r.mpays || [];
@@ -4245,24 +4246,26 @@ function payRosterWage(rid){
   list.forEach(x => {
     const a = payAlloc(x);
     if(a.wage > 0){
-      any = true;
+      any = true; JN.push(x.j.name);
       payWageRow(x, a.wage, dt, ui.rpRcpt, '');
     }
     if(a.bon > 0){
       // цалингийн татвар нэмэгдсэний дараах сангаас хэтрүүлэхгүй
       const g = Math.min(a.bon, leadShare(x.j, x.w.id));
       if(g > 0){
-        any = true;
+        any = true; JN.push(x.j.name);
         payBonusRow(x, g, dt, ui.rpRcpt, {note: x.w.tm ? 'Багийн хөлс' : 'Ашгийн урамшуулал', kind: 'profit', sfx: ' ('+nd(x.days)+' өдөр)'});
         net += bonSplit(g, ui.rpRcpt).net;
       }
     }
     net += a.wage; over += a.over;
+    if(a.over > 0) JO.push(x.j.name);
   });
+  if(ma.amt > 0) JN.push('материалын урамшуулал');
   // урьдчилгаа: эхлээд хуучнаас суутгаад, илүү олгосныг шинэ урьдчилгаа болгоно
   const AB = advBal(r), X = ui.rpNoAdv ? 0 : Math.min(AB, net);
-  if(X > 0) addAdvEntry(r, 'off', X, dt);
-  if(over > 0){ any = true; addAdvEntry(r, 'over', over, dt); }
+  if(X > 0) addAdvEntry(r, 'off', X, dt, '', jobNames(JN));
+  if(over > 0){ any = true; addAdvEntry(r, 'over', over, dt, '', jobNames(JO)); }
   if(!any){ alert('Олгох дүнг оруулна уу.'); return; }
   if(X > 0 || over > 0) saveRoster();
   save(); ui = {}; render();
@@ -4273,11 +4276,27 @@ function payRosterWage(rid){
 const advBal = r => Math.round((r.advs||[]).reduce((t,a)=>t+(a.amount||0), 0));
 const advOutAt = t => roster.reduce((s,r)=>s+(r.advs||[]).filter(a => a.date && a.date <= t).reduce((u,a)=>u+(a.amount||0), 0), 0)
   + ((overhead.find(o => o.kind === 'tadv')||{}).L || []).filter(a => a.date && a.date <= t).reduce((u,a)=>u+(a.amount||0), 0);
+// ажлын нэрсийг давхардуулахгүй нэгтгэнэ
+const jobNames = L => L.filter((v,i) => v && L.indexOf(v) === i).join(', ');
+// суутгал/илүү олголт аль ажлын олголтоос болсныг: хадгалсан jn, эсвэл хуучин бичлэгт тэр өдрийн олголтоос
+function advJobs(r, a){
+  if(a.jn) return a.jn;
+  if(a.k !== 'off' && a.k !== 'over') return '';
+  const L = [];
+  jobs.forEach(j => {
+    const w = (j.workers||[]).find(x => x.rid === r.id || x.name === r.name); if(!w) return;
+    if((j.wagePays||[]).some(p => p.workerId === w.id && p.date === a.date)
+       || (j.bonuses||[]).some(b => b.workerId === w.id && b.date === a.date)) L.push(j.name);
+  });
+  return jobNames(L);
+}
+const advLabel = (r, a) => (ADVK[a.k]||a.k) + (a.note ? ' \u00b7 '+esc(a.note) : '')
+  + (advJobs(r, a) ? '<span style="display:block;font-size:12.5px;color:var(--muted)">'+esc(advJobs(r, a))+'</span>' : '');
 const ADVK = {give: 'Урьдчилгаа өгсөн', over: 'Илүү олгосон', off: 'Цалингаас суутгасан', back: 'Буцааж авсан', wo: 'Тэглэсэн (зардал)',
               mv: 'Багийн урьдчилгаа руу шилжүүлсэн'};
-function addAdvEntry(r, k, amt, dt, note){
+function addAdvEntry(r, k, amt, dt, note, jn){
   if(!(amt > 0)) return;
-  r.advs = (r.advs||[]).concat([clean({id: uid(), date: dt, k: k, note: note || undefined,
+  r.advs = (r.advs||[]).concat([clean({id: uid(), date: dt, k: k, note: note || undefined, jn: jn || undefined,
     amount: (k === 'give' || k === 'over') ? amt : -amt, by: me||''})]);
 }
 // нээлттэй хайрцгийн толгой — дарахад эвхэгдэнэ
@@ -4313,7 +4332,7 @@ function advBox(r){
     h += '<div class="rdate" style="margin:12px 0 4px;font-weight:600">Түүх</div>';
     L.slice(0, 12).forEach(a => {
       h += '<div style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid #EFF2EE;font-size:13.5px">'
-        + '<span style="min-width:0">'+(ADVK[a.k]||a.k)+(a.note ? ' · '+esc(a.note) : '')
+        + '<span style="min-width:0">'+advLabel(r, a)
         + '<span class="rdate" style="display:block">'+shortDate(a.date)+'</span></span>'
         + '<b style="white-space:nowrap;color:'+(a.amount > 0 ? '#9A6200' : 'var(--good)')+'">'
         + (a.amount > 0 ? '+' : '−')+fmt(Math.abs(a.amount))+'</b></div>';
@@ -4398,6 +4417,7 @@ function teamAdvBox(tk){
     L.forEach(a => {
       h += '<div style="display:flex;justify-content:space-between;gap:8px;padding:7px 0;border-top:1px solid #EFF2EE;font-size:13.5px">'
         + '<span style="min-width:0">'+(TADVK[a.k]||a.k)+(a.note ? ' · '+esc(a.note) : '')
+        + (a.jn ? '<span style="display:block;font-size:12.5px;color:var(--muted)">'+esc(a.jn)+'</span>' : '')
         + '<span class="rdate" style="display:block">'+shortDate(a.date)+'</span></span>'
         + '<b style="white-space:nowrap;color:'+(a.amount > 0 ? '#9A6200' : 'var(--good)')+'">'
         + (a.amount > 0 ? '+' : '−')+fmt(Math.abs(a.amount))+'</b></div>';
@@ -4786,9 +4806,15 @@ function payTeam(tk){
   if(!any){ alert('Олгох зүйлээ сонгоно уу.'); return; }
   // гишүүн бүрийн урьдчилгааг суутгана
   let ra = false;
-  M.forEach(m => { if(m.off > 0 && (m.wOn || m.bOn)){ addAdvEntry(m.r, 'off', m.off, dt, tk); ra = true; } });
+  const mJobs = m => jobNames((m.wOn ? m.wl.map(x => x.j.name) : []).concat(m.bOn ? m.bl.map(b => b.x.j.name) : []));
+  M.forEach(m => { if(m.off > 0 && (m.wOn || m.bOn)){ addAdvEntry(m.r, 'off', m.off, dt, tk, mJobs(m)); ra = true; } });
   if(ra) saveRoster();
-  if(TO > 0){ addTAdv(tk, 'off', TO, dt); saveOH(); }
+  if(TO > 0){
+    addTAdv(tk, 'off', TO, dt);
+    const d = tadvDoc(), last = d && d.L[d.L.length - 1];
+    if(last) last.jn = jobNames([].concat.apply([], M.filter(m => m.wOn || m.bOn).map(m => mJobs(m).split(', '))));
+    saveOH();
+  }
   save(); ui = {}; render();
 }
 
